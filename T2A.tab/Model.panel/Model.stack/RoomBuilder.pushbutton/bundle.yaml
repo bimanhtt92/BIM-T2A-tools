@@ -1,0 +1,5 @@
+title: "Room\nBuilder"
+tooltip: Create Wall / Floor / Ceiling from Room boundary
+engine:
+  clean: false
+  persistent: true
