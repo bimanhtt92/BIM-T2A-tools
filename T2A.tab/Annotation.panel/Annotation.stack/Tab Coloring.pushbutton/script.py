@@ -24,7 +24,7 @@ from System.Windows.Interop import HwndSource
 from System.Windows.Threading import DispatcherTimer, DispatcherPriority, Dispatcher
 from Autodesk.Windows import ComponentManager
 from Autodesk.Revit.UI import UIDocument
-from Autodesk.Revit.UI.Events import ViewActivatedEventArgs
+from Autodesk.Revit.UI.Events import ViewActivatedEventArgs, IdlingEventArgs
 from Autodesk.Revit.DB.Events import (DocumentOpenedEventArgs,
                                       DocumentClosedEventArgs,
                                       DocumentCreatedEventArgs)
@@ -86,7 +86,10 @@ class TabColoring(object):
         self.saved = {}          # (element, dp) -> giá trị gốc, để khôi phục
         self.dm = None
         self.timer = None
+        self.last_refresh = 0.0
+        self.last_apply = 0.0
         self.h_view = EventHandler[ViewActivatedEventArgs](self._on_view_activated)
+        self.h_idle = EventHandler[IdlingEventArgs](self._on_idling)
         self.h_open = EventHandler[DocumentOpenedEventArgs](self._on_doc_event)
         self.h_close = EventHandler[DocumentClosedEventArgs](self._on_doc_event)
         self.h_create = EventHandler[DocumentCreatedEventArgs](self._on_doc_event)
@@ -183,6 +186,33 @@ class TabColoring(object):
             except Exception:
                 pass
         return None
+
+    def learn_active(self):
+        """Gọi trong ngữ cảnh API: gán tab đang active cho file đang active."""
+        uidoc = self.uiapp.ActiveUIDocument
+        if uidoc is None:
+            return
+        doc = uidoc.Document
+        view = uidoc.ActiveView
+        m = self._active_model()
+        if m is None or view is None:
+            return
+        idx = self._idx_for(doc)
+        try:
+            t = _norm(m.Title)
+        except Exception:
+            t = u""
+        names = [_norm(view.Name)]
+        try:
+            names.append(_norm(view.Title))
+        except Exception:
+            pass
+        matches = any(n and (t == n or n in t or t in n) for n in names) if t else True
+        if m not in self.learned:
+            if matches:
+                self.learned[m] = idx
+        elif self.learned[m] != idx and matches:
+            self.learned[m] = idx   # tự sửa nếu trước đó gán nhầm
 
     # ================= xác định tab thuộc file nào =================
     def _match_index(self, model):
@@ -286,17 +316,24 @@ class TabColoring(object):
     def _on_view_activated(self, sender, args):
         try:
             self.refresh_docs()
-            idx = self._idx_for(args.Document)
         except Exception:
-            idx = None
+            pass
+        self.last_refresh = 0.0     # ép lần Idling kế tiếp học lại tab mới
+        self._later(self.apply)
 
-        def learn_and_apply():
-            if idx is not None:
-                m = self._active_model()
-                if m is not None:
-                    self.learned[m] = idx
+    def _on_idling(self, sender, args):
+        # Idling chạy khi Revit rảnh -> tab mới đã được tạo xong
+        now = System.DateTime.Now.Ticks / 10000000.0
+        try:
+            if now - self.last_refresh > 1.5:
+                self.refresh_docs()
+                self.last_refresh = now
+            self.learn_active()
+        except Exception:
+            pass
+        if now - self.last_apply > 0.3:
+            self.last_apply = now
             self.apply()
-        self._later(learn_and_apply)
 
     def _on_doc_event(self, sender, args):
         try:
@@ -312,14 +349,11 @@ class TabColoring(object):
         self.refresh_docs()
         # tab đang active lúc bấm nút
         try:
-            av = self.uiapp.ActiveUIDocument
-            if av is not None:
-                m = self._active_model()
-                if m is not None:
-                    self.learned[m] = self._idx_for(av.Document)
+            self.learn_active()
         except Exception:
             pass
         self.uiapp.ViewActivated += self.h_view
+        self.uiapp.Idling += self.h_idle
         app = self.uiapp.Application
         app.DocumentOpened += self.h_open
         app.DocumentClosed += self.h_close
@@ -333,6 +367,7 @@ class TabColoring(object):
     def stop(self):
         try:
             self.uiapp.ViewActivated -= self.h_view
+            self.uiapp.Idling -= self.h_idle
             app = self.uiapp.Application
             app.DocumentOpened -= self.h_open
             app.DocumentClosed -= self.h_close
