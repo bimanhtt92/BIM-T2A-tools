@@ -1,0 +1,322 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Shopdrawing Checker – AI" Width="1300" Height="840" MinWidth="1050" MinHeight="660"
+        WindowStartupLocation="CenterScreen" Background="#F3F6F9"
+        FontFamily="Segoe UI" FontSize="12">
+  <Window.Resources>
+    <SolidColorBrush x:Key="Steel" Color="#34556E"/>
+    <SolidColorBrush x:Key="SteelLight" Color="#4A7396"/>
+    <SolidColorBrush x:Key="Muted" Color="#5A6B7B"/>
+    <SolidColorBrush x:Key="Line" Color="#D5DEE7"/>
+
+    <Style TargetType="Button">
+      <Setter Property="Background" Value="#4A7396"/>
+      <Setter Property="Foreground" Value="White"/>
+      <Setter Property="BorderBrush" Value="#4A7396"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Padding" Value="10,4"/>
+      <Setter Property="Margin" Value="0,0,6,0"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="bd" Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}"
+                    CornerRadius="3" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="bd" Property="Opacity" Value="0.85"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="bd" Property="Background" Value="#A9B8C6"/>
+                <Setter TargetName="bd" Property="BorderBrush" Value="#A9B8C6"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="Ghost" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Background" Value="White"/>
+      <Setter Property="Foreground" Value="#34556E"/>
+      <Setter Property="BorderBrush" Value="#9FB3C5"/>
+    </Style>
+    <Style TargetType="GroupBox">
+      <Setter Property="BorderBrush" Value="#C9D6E2"/>
+      <Setter Property="Background" Value="White"/>
+      <Setter Property="Padding" Value="4"/>
+      <Setter Property="HeaderTemplate">
+        <Setter.Value>
+          <DataTemplate>
+            <TextBlock Text="{Binding}" FontWeight="SemiBold" Foreground="#34556E" FontSize="13"/>
+          </DataTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="TextBox">
+      <Setter Property="Padding" Value="3"/>
+      <Setter Property="BorderBrush" Value="#B8C7D5"/>
+    </Style>
+  </Window.Resources>
+
+  <Grid>
+    <Grid.RowDefinitions>
+      <RowDefinition Height="48"/>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+
+    <!-- Header -->
+    <Border Background="{StaticResource Steel}">
+      <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0">
+        <TextBlock Text="SHOPDRAWING CHECKER" Foreground="White" FontSize="16" FontWeight="SemiBold"/>
+        <TextBlock Text="   So sánh sheet Revit với PDF hoặc sheet mẫu bằng AI: tìm điểm thiếu, thừa, sai"
+                   Foreground="#C9D6E2" VerticalAlignment="Center"/>
+      </StackPanel>
+    </Border>
+
+    <TabControl x:Name="main_tabs" Grid.Row="1" Margin="10,8,10,0" BorderBrush="#C9D6E2">
+      <!-- ================= TAB 1: THIẾT LẬP ================= -->
+      <TabItem Header="  1. Thiết lập  ">
+        <Grid Margin="8">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+          </Grid.RowDefinitions>
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="10"/>
+            <ColumnDefinition Width="*"/>
+          </Grid.ColumnDefinitions>
+
+          <!-- Sheet cần kiểm tra -->
+          <GroupBox Header="Bản vẽ cần kiểm tra (sheet trong Revit)" Grid.Column="0">
+            <DockPanel Margin="6">
+              <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+                <TextBlock Text="Tìm:" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                <TextBox x:Name="search_tb" TextChanged="search_changed"/>
+              </DockPanel>
+              <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,6,0,0">
+                <Button Content="Chọn hết" Click="check_all" Style="{StaticResource Ghost}"/>
+                <Button Content="Bỏ chọn" Click="check_none" Style="{StaticResource Ghost}"/>
+                <Button Content="Lấy sheet đang chọn ở Project Browser" Click="check_from_selection" Style="{StaticResource Ghost}"/>
+                <TextBlock x:Name="count_tb" VerticalAlignment="Center" Foreground="{StaticResource Muted}" Margin="6,0"/>
+              </StackPanel>
+              <ListBox x:Name="sheets_lb" BorderBrush="#C9D6E2">
+                <ListBox.ItemTemplate>
+                  <DataTemplate>
+                    <CheckBox IsChecked="{Binding checked, Mode=TwoWay}" Content="{Binding label}" Margin="0,1"/>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </DockPanel>
+          </GroupBox>
+
+          <!-- Tham chiếu -->
+          <GroupBox Header="Tham chiếu kiểm tra" Grid.Column="2">
+            <DockPanel Margin="6">
+              <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,8">
+                <RadioButton x:Name="rb_pdf" Content="File PDF" GroupName="ref" IsChecked="True"
+                             Checked="ref_mode_changed" Margin="0,0,18,0" FontWeight="SemiBold"/>
+                <RadioButton x:Name="rb_sheet" Content="Sheet mẫu trong Revit" GroupName="ref"
+                             Checked="ref_mode_changed" FontWeight="SemiBold"/>
+              </StackPanel>
+
+              <StackPanel DockPanel.Dock="Bottom">
+                <TextBlock Text="Kiểu so sánh" FontWeight="SemiBold" Margin="0,10,0,3"/>
+                <ComboBox x:Name="mode_cb" SelectedIndex="0">
+                  <ComboBoxItem Content="Cùng bản vẽ: so nội dung (PDF đã duyệt / bản thiết kế / revision trước)"/>
+                  <ComboBoxItem Content="Sheet mẫu chuẩn: so quy cách trình bày (khung tên, ghi chú, ký hiệu, tỉ lệ...)"/>
+                </ComboBox>
+                <TextBlock Text="Yêu cầu kiểm tra thêm (tuỳ chọn)" FontWeight="SemiBold" Margin="0,10,0,3"/>
+                <TextBox x:Name="extra_tb" Height="72" TextWrapping="Wrap" AcceptsReturn="True"
+                         VerticalScrollBarVisibility="Auto"
+                         ToolTip="VD: Kiểm tra cao độ hoàn thiện ghi theo FFL; ô 'Người kiểm' không được để trống; tên vật liệu theo bảng chỉ định."/>
+              </StackPanel>
+
+              <Grid>
+                <DockPanel x:Name="pdf_panel">
+                  <TextBlock DockPanel.Dock="Top" TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,0,0,6"
+                             Text="Tự ghép theo số hiệu sheet có trong tên file (VD: A-101.pdf với sheet A-101). Nếu chỉ có 1 file PDF nhiều trang, AI sẽ tự tìm trang có số hiệu tương ứng."/>
+                  <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,6,0,0">
+                    <Button Content="Thêm PDF..." Click="add_pdf"/>
+                    <Button Content="Xoá file đã chọn" Click="remove_pdf" Style="{StaticResource Ghost}"/>
+                  </StackPanel>
+                  <ListBox x:Name="pdf_lb" SelectionMode="Extended" BorderBrush="#C9D6E2"/>
+                </DockPanel>
+                <StackPanel x:Name="sheet_panel" Visibility="Collapsed">
+                  <TextBlock Text="Sheet đã làm đúng, dùng làm mẫu:" Margin="0,0,0,4"/>
+                  <ComboBox x:Name="ref_sheet_cb" DisplayMemberPath="label"/>
+                  <TextBlock TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,8,0,0"
+                             Text="Nếu sheet mẫu là bản vẽ khác (chỉ để chuẩn hoá cách trình bày), chọn kiểu so sánh 'Sheet mẫu chuẩn'. Nếu là bản cùng nội dung (ví dụ bản revision cũ được sao ra), chọn 'Cùng bản vẽ'."/>
+                </StackPanel>
+              </Grid>
+            </DockPanel>
+          </GroupBox>
+
+          <!-- AI -->
+          <GroupBox Header="Kết nối AI" Grid.Row="1" Grid.ColumnSpan="3" Margin="0,10,0,0">
+            <Grid Margin="6">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="230"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+              </Grid.ColumnDefinitions>
+              <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="6"/>
+                <RowDefinition Height="Auto"/>
+              </Grid.RowDefinitions>
+
+              <TextBlock Text="Nhà cung cấp" VerticalAlignment="Center" Margin="0,0,8,0"/>
+              <ComboBox x:Name="provider_cb" Grid.Column="1" SelectionChanged="provider_changed"/>
+              <TextBlock Text="Model" Grid.Column="2" VerticalAlignment="Center" Margin="14,0,8,0"/>
+              <TextBox x:Name="model_tb" Grid.Column="3"/>
+              <TextBlock Text="API key" Grid.Column="4" VerticalAlignment="Center" Margin="14,0,8,0"/>
+              <PasswordBox x:Name="key_pb" Grid.Column="5" Padding="3"
+                           ToolTip="Để trống sẽ dùng biến môi trường ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY"/>
+
+              <TextBlock x:Name="baseurl_lbl" Text="Base URL" Grid.Row="2" VerticalAlignment="Center" Margin="0,0,8,0"/>
+              <TextBox x:Name="baseurl_tb" Grid.Row="2" Grid.Column="1"
+                       ToolTip="Chỉ dùng cho OpenAI hoặc server tương thích OpenAI (Azure proxy, LM Studio, Ollama...)"/>
+              <TextBlock Text="Độ phân giải" Grid.Row="2" Grid.Column="2" VerticalAlignment="Center" Margin="14,0,8,0"/>
+              <StackPanel Grid.Row="2" Grid.Column="3" Grid.ColumnSpan="3" Orientation="Horizontal">
+                <ComboBox x:Name="res_cb" Width="90" SelectedIndex="1">
+                  <ComboBoxItem Content="3000 px"/>
+                  <ComboBoxItem Content="4000 px"/>
+                  <ComboBoxItem Content="6000 px"/>
+                </ComboBox>
+                <CheckBox x:Name="tiles_cb" Content="Chia ô ảnh để AI đọc chữ nhỏ" VerticalAlignment="Center" Margin="14,0,0,0"/>
+                <CheckBox x:Name="data_cb" Content="Gửi kèm dữ liệu Revit (text, tag, dim, khung tên)" VerticalAlignment="Center" Margin="14,0,0,0"/>
+                <CheckBox x:Name="savekey_cb" Content="Lưu API key trên máy" VerticalAlignment="Center" Margin="14,0,0,0"/>
+                <Button Content="Lưu cấu hình" Click="save_settings" Style="{StaticResource Ghost}" Margin="14,0,0,0"/>
+              </StackPanel>
+            </Grid>
+          </GroupBox>
+        </Grid>
+      </TabItem>
+
+      <!-- ================= TAB 2: KẾT QUẢ ================= -->
+      <TabItem Header="  2. Kết quả  ">
+        <Grid Margin="8">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="250"/>
+            <ColumnDefinition Width="8"/>
+            <ColumnDefinition Width="*"/>
+          </Grid.ColumnDefinitions>
+
+          <DockPanel>
+            <TextBlock DockPanel.Dock="Top" Text="Sheet đã kiểm tra" FontWeight="SemiBold"
+                       Foreground="{StaticResource Steel}" Margin="0,0,0,4"/>
+            <StackPanel DockPanel.Dock="Bottom" Margin="0,6,0,0">
+              <StackPanel x:Name="desktop_panel" Visibility="Collapsed" Margin="0,0,0,8">
+                <TextBlock Text="Claude Desktop" FontWeight="SemiBold" Foreground="{StaticResource Steel}" Margin="0,0,0,4"/>
+                <Button Content="Copy lại lời nhắn cho Claude" Click="copy_prompt" Style="{StaticResource Ghost}" Margin="0,0,0,4"/>
+                <Button Content="Nhận kết quả từ thư mục" Click="check_results" Style="{StaticResource Ghost}" Margin="0,0,0,4"/>
+                <Button Content="Dán kết quả từ clipboard" Click="paste_result" Style="{StaticResource Ghost}"/>
+              </StackPanel>
+              <Button Content="Mở sheet này trong Revit" Click="open_sheet" Margin="0,0,0,4"/>
+              <Button Content="Xuất CSV..." Click="export_csv" Style="{StaticResource Ghost}" Margin="0,0,0,4"/>
+              <Button Content="Mở thư mục ảnh và báo cáo" Click="open_folder" Style="{StaticResource Ghost}"/>
+            </StackPanel>
+            <ListBox x:Name="res_sheets_lb" DisplayMemberPath="label"
+                     SelectionChanged="result_sheet_changed" BorderBrush="#C9D6E2"/>
+          </DockPanel>
+
+          <GridSplitter Grid.Column="1" Width="8" HorizontalAlignment="Stretch" Background="Transparent"/>
+
+          <Grid Grid.Column="2">
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto"/>
+              <RowDefinition Height="*"/>
+              <RowDefinition Height="8"/>
+              <RowDefinition Height="1.3*"/>
+            </Grid.RowDefinitions>
+
+            <Border Background="#E8EFF5" Padding="8" CornerRadius="3" Margin="0,0,0,6">
+              <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                  <CheckBox x:Name="f_thieu" Content="Thiếu" IsChecked="True" Click="filter_issues" Foreground="#C0661A" FontWeight="SemiBold" Margin="10,0,0,0"/>
+                  <CheckBox x:Name="f_thua" Content="Thừa" IsChecked="True" Click="filter_issues" Foreground="#7D3C98" FontWeight="SemiBold" Margin="10,0,0,0"/>
+                  <CheckBox x:Name="f_sai" Content="Sai" IsChecked="True" Click="filter_issues" Foreground="#C92A2A" FontWeight="SemiBold" Margin="10,0,0,0"/>
+                  <CheckBox x:Name="show_ref_cb" Content="Xem ảnh tham chiếu" Click="preview_toggle" Margin="18,0,0,0"/>
+                </StackPanel>
+                <TextBlock x:Name="summary_tb" TextWrapping="Wrap" Margin="0,0,10,0"/>
+              </DockPanel>
+            </Border>
+
+            <DataGrid x:Name="issues_dg" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True"
+                      SelectionMode="Single" SelectionChanged="issue_selected" HeadersVisibility="Column"
+                      GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#E3E9EF"
+                      BorderBrush="#C9D6E2" Background="White" CanUserAddRows="False">
+              <DataGrid.RowStyle>
+                <Style TargetType="DataGridRow">
+                  <Style.Triggers>
+                    <DataTrigger Binding="{Binding kind}" Value="Thiếu"><Setter Property="Background" Value="#FFF4E5"/></DataTrigger>
+                    <DataTrigger Binding="{Binding kind}" Value="Thừa"><Setter Property="Background" Value="#F4ECFA"/></DataTrigger>
+                    <DataTrigger Binding="{Binding kind}" Value="Sai"><Setter Property="Background" Value="#FDECEC"/></DataTrigger>
+                  </Style.Triggers>
+                </Style>
+              </DataGrid.RowStyle>
+              <DataGrid.Columns>
+                <DataGridTextColumn Header="#" Binding="{Binding idx}" Width="34"/>
+                <DataGridTextColumn Header="Loại" Binding="{Binding kind}" Width="52"/>
+                <DataGridTextColumn Header="Hạng mục" Binding="{Binding category}" Width="105"/>
+                <DataGridTextColumn Header="Nội dung / vị trí" Binding="{Binding item}" Width="2*">
+                  <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style></DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
+                <DataGridTextColumn Header="Theo tham chiếu" Binding="{Binding expected}" Width="1.2*">
+                  <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style></DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
+                <DataGridTextColumn Header="Trên bản vẽ" Binding="{Binding actual}" Width="1.2*">
+                  <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style></DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
+                <DataGridTextColumn Header="Mức" Binding="{Binding severity}" Width="78"/>
+                <DataGridTextColumn Header="Tin cậy" Binding="{Binding conf}" Width="58"/>
+              </DataGrid.Columns>
+            </DataGrid>
+
+            <GridSplitter Grid.Row="2" Height="8" HorizontalAlignment="Stretch" Background="Transparent"/>
+
+            <Border x:Name="preview_border" Grid.Row="3" Background="#2B2F33" CornerRadius="3"
+                    ToolTip="Nháy đúp để mở ảnh gốc độ phân giải cao">
+              <Grid>
+                <Viewbox Stretch="Uniform" Margin="6">
+                  <Grid x:Name="preview_grid">
+                    <Image x:Name="preview_img" Stretch="Fill"/>
+                    <Canvas x:Name="preview_canvas"/>
+                  </Grid>
+                </Viewbox>
+                <TextBlock x:Name="preview_msg" Foreground="#C9D6E2" HorizontalAlignment="Center"
+                           VerticalAlignment="Center" TextWrapping="Wrap" Margin="20"
+                           Text="Chạy kiểm tra để xem ảnh sheet và vị trí các điểm cần sửa."/>
+              </Grid>
+            </Border>
+          </Grid>
+        </Grid>
+      </TabItem>
+    </TabControl>
+
+    <!-- Status bar -->
+    <Border Grid.Row="2" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0"
+            Padding="14,8" Margin="0,8,0,0">
+      <DockPanel>
+        <Button x:Name="run_btn" DockPanel.Dock="Right" Content="▶   KIỂM TRA" Click="run_check"
+                FontWeight="Bold" Padding="24,7" Margin="0"/>
+        <Button x:Name="stop_btn" DockPanel.Dock="Right" Content="Dừng" Click="stop_check"
+                Style="{StaticResource Ghost}" Padding="14,7" IsEnabled="False"/>
+        <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+          <TextBlock x:Name="status_tb" Text="Sẵn sàng." Foreground="{StaticResource Muted}"/>
+          <ProgressBar x:Name="progress" Height="6" Margin="0,5,0,0" Minimum="0" Maximum="100"
+                       Foreground="#4A7396" Background="#E3E9EF" BorderThickness="0"/>
+        </StackPanel>
+      </DockPanel>
+    </Border>
+  </Grid>
+</Window>
