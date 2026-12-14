@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Tô màu tab view theo từng file Revit.
-Bấm 1 lần: BẬT chế độ tự động (mỗi file 1 màu, tự cập nhật khi mở view/file mới).
+Bấm 1 lần: BẬT chế độ tự động (mỗi file 1 màu, tô cả tab, tự cập nhật).
 Bấm lần nữa: TẮT và trả tab về màu gốc."""
 
 __title__ = "Tab\nColoring"
@@ -15,12 +15,15 @@ clr.AddReference("AdWindows")
 
 import System
 from System import AppDomain, EventHandler, TimeSpan, Action
-from System.Windows import Thickness
-from System.Windows.Controls import Control, TabItem
-from System.Windows.Media import VisualTreeHelper, SolidColorBrush, Color, Brushes
+from System.Windows import FontWeights, DependencyProperty
+from System.Windows.Controls import (Control, TabItem, Border, Panel,
+                                     TextBlock, Button)
+from System.Windows.Controls.Primitives import ButtonBase
+from System.Windows.Media import VisualTreeHelper, SolidColorBrush, Color
 from System.Windows.Interop import HwndSource
-from System.Windows.Threading import DispatcherTimer, DispatcherPriority
+from System.Windows.Threading import DispatcherTimer, DispatcherPriority, Dispatcher
 from Autodesk.Windows import ComponentManager
+from Autodesk.Revit.UI import UIDocument
 from Autodesk.Revit.UI.Events import ViewActivatedEventArgs
 from Autodesk.Revit.DB.Events import (DocumentOpenedEventArgs,
                                       DocumentClosedEventArgs,
@@ -28,18 +31,18 @@ from Autodesk.Revit.DB.Events import (DocumentOpenedEventArgs,
 
 STATE_KEY = "T2A.TabColoring.State"
 
-# Bảng màu sáng, tương phản tốt với chữ đen. (nền tab, viền/tab đang chọn)
+# (màu tab thường - nhạt, màu tab đang chọn - đậm)
 PALETTE = [
-    ("#A0C4FF", "#3A6FD8"),  # xanh dương
-    ("#FFD6A5", "#E08A1E"),  # cam
-    ("#CAFFBF", "#3FA34D"),  # xanh lá
-    ("#FFADAD", "#D64545"),  # đỏ hồng
-    ("#BDB2FF", "#6A4FD8"),  # tím
-    ("#9BF6FF", "#1A9DB0"),  # xanh ngọc
-    ("#FDFFB6", "#B8A800"),  # vàng
-    ("#FFC6FF", "#C048C0"),  # hồng
-    ("#D0F4DE", "#2E8B6A"),  # bạc hà
-    ("#E2C2A0", "#8B5A2B"),  # nâu nhạt
+    ("#BBD4FF", "#2F6FDB"),  # xanh dương
+    ("#FFD9AE", "#E07B00"),  # cam
+    ("#C9F2C0", "#2E9E44"),  # xanh lá
+    ("#FFC2C2", "#D23A3A"),  # đỏ
+    ("#D6CCFF", "#6B4FD8"),  # tím
+    ("#B5F0F7", "#138FA3"),  # xanh ngọc
+    ("#F7F0A8", "#A88F00"),  # vàng
+    ("#F8C8F2", "#B23AA8"),  # hồng
+    ("#CDEFE0", "#23835F"),  # bạc hà
+    ("#E8D2BC", "#8B5A2B"),  # nâu
 ]
 
 
@@ -50,7 +53,9 @@ def _brush(hexstr):
     return b
 
 
-BRUSHES = [(_brush(bg), _brush(bd)) for bg, bd in PALETTE]
+BRUSHES = [(_brush(a), _brush(b)) for a, b in PALETTE]
+TEXT_DARK = _brush("#1A1A1A")
+TEXT_LIGHT = _brush("#FFFFFF")
 
 
 def _norm(name):
@@ -63,165 +68,264 @@ def _norm(name):
     return n
 
 
+def _children(node):
+    try:
+        cnt = VisualTreeHelper.GetChildrenCount(node)
+    except Exception:
+        return []
+    return [VisualTreeHelper.GetChild(node, i) for i in range(cnt)]
+
+
 class TabColoring(object):
     def __init__(self, uiapp):
         self.uiapp = uiapp
         self.color_map = {}      # doc key -> palette index
-        self.doc_titles = []     # [(normalized title, palette index)] dài -> ngắn
-        self.colored_tabs = []   # các TabItem đã tô để reset khi tắt
+        self.doc_titles = []     # [(tên file chuẩn hoá, idx)] dài -> ngắn
+        self.view_names = {}     # tên view chuẩn hoá -> set(idx)
+        self.learned = {}        # LayoutDocument -> idx (học khi view được kích hoạt)
+        self.saved = {}          # (element, dp) -> giá trị gốc, để khôi phục
+        self.dm = None
         self.timer = None
-        self.h_view = EventHandler[ViewActivatedEventArgs](self._on_api_event)
-        self.h_open = EventHandler[DocumentOpenedEventArgs](self._on_api_event)
-        self.h_close = EventHandler[DocumentClosedEventArgs](self._on_api_event)
-        self.h_create = EventHandler[DocumentCreatedEventArgs](self._on_api_event)
+        self.h_view = EventHandler[ViewActivatedEventArgs](self._on_view_activated)
+        self.h_open = EventHandler[DocumentOpenedEventArgs](self._on_doc_event)
+        self.h_close = EventHandler[DocumentClosedEventArgs](self._on_doc_event)
+        self.h_create = EventHandler[DocumentCreatedEventArgs](self._on_doc_event)
 
-    # ---------- dữ liệu document (chỉ gọi trong ngữ cảnh API) ----------
+    # ================= dữ liệu từ Revit API =================
+    @staticmethod
+    def _key(doc):
+        return doc.PathName or doc.Title
+
+    def _idx_for(self, doc):
+        key = self._key(doc)
+        if key not in self.color_map:
+            used = set(self.color_map.values())
+            free = [i for i in range(len(BRUSHES)) if i not in used]
+            self.color_map[key] = free[0] if free else len(self.color_map) % len(BRUSHES)
+        return self.color_map[key]
+
     def refresh_docs(self):
-        titles = []
+        titles, vnames, open_keys = [], {}, set()
         for doc in self.uiapp.Application.Documents:
             try:
                 if doc.IsLinked:
                     continue
-                key = doc.PathName or doc.Title
-                if key not in self.color_map:
-                    used = set(self.color_map.values())
-                    idx = next((i for i in range(len(BRUSHES)) if i not in used),
-                               len(self.color_map) % len(BRUSHES))
-                    self.color_map[key] = idx
-                titles.append((_norm(doc.Title), self.color_map[key]))
+                idx = self._idx_for(doc)
+                open_keys.add(self._key(doc))
+                titles.append((_norm(doc.Title), idx))
+                for uiv in UIDocument(doc).GetOpenUIViews():
+                    v = doc.GetElement(uiv.ViewId)
+                    if v is None:
+                        continue
+                    for n in (v.Name, u"{}: {}".format(v.ViewType, v.Name)):
+                        vnames.setdefault(_norm(n), set()).add(idx)
             except Exception:
                 pass
+        # giải phóng màu của file đã đóng
+        for k in list(self.color_map.keys()):
+            if k not in open_keys:
+                del self.color_map[k]
         titles.sort(key=lambda t: len(t[0]), reverse=True)
         self.doc_titles = titles
+        self.view_names = vnames
 
-    # ---------- tìm tab trong giao diện WPF (AvalonDock) ----------
-    def _docking_managers(self):
-        root = HwndSource.FromHwnd(ComponentManager.ApplicationWindow)
-        if root is None or root.RootVisual is None:
-            return []
-        found = []
-        self._find_type(root.RootVisual, "DockingManager", found, stop_on_match=True)
-        return found
-
-    def _find_type(self, node, type_name, out, stop_on_match=False):
-        if node is None:
-            return
-        if node.GetType().Name == type_name:
-            out.append(node)
-            if stop_on_match:
-                return
-        try:
-            count = VisualTreeHelper.GetChildrenCount(node)
-        except Exception:
-            return
-        for i in range(count):
-            self._find_type(VisualTreeHelper.GetChild(node, i), type_name, out, stop_on_match)
+    # ================= tìm tab (AvalonDock) =================
+    def _docking_manager(self):
+        if self.dm is not None and self.dm.IsLoaded:
+            return self.dm
+        self.dm = None
+        src = HwndSource.FromHwnd(ComponentManager.ApplicationWindow)
+        if src is None or src.RootVisual is None:
+            return None
+        stack = [src.RootVisual]
+        while stack:
+            n = stack.pop()
+            if n.GetType().Name == "DockingManager":
+                self.dm = n
+                return n
+            stack.extend(_children(n))
+        return None
 
     def _document_tabs(self):
-        tabs = []
-        for dm in self._docking_managers():
-            roots = [dm]
+        dm = self._docking_manager()
+        if dm is None:
+            return []
+        roots = [dm]
+        try:
+            roots.extend(list(dm.FloatingWindows))
+        except Exception:
+            pass
+        found = []
+        for r in roots:
+            stack = [r]
+            while stack:
+                n = stack.pop()
+                if isinstance(n, TabItem):
+                    m = n.Content if n.Content is not None else n.DataContext
+                    if m is not None and m.GetType().Name == "LayoutDocument":
+                        found.append((n, m))
+                        continue
+                stack.extend(_children(n))
+        return found
+
+    def _active_model(self):
+        dm = self._docking_manager()
+        try:
+            m = dm.Layout.ActiveContent
+            if m is not None and m.GetType().Name == "LayoutDocument":
+                return m
+        except Exception:
+            pass
+        for tab, m in self._document_tabs():
             try:
-                for fw in dm.FloatingWindows:   # tab kéo ra cửa sổ nổi
-                    roots.append(fw)
+                if m.IsActive:
+                    return m
             except Exception:
                 pass
-            for r in roots:
-                items = []
-                self._find_type_tabitems(r, items)
-                tabs.extend(items)
-        return tabs
+        return None
 
-    def _find_type_tabitems(self, node, out):
-        if node is None:
-            return
-        if isinstance(node, TabItem):
-            model = node.Content if node.Content is not None else node.DataContext
-            if model is not None and model.GetType().Name == "LayoutDocument":
-                out.append((node, model))
-                return
-        try:
-            count = VisualTreeHelper.GetChildrenCount(node)
-        except Exception:
-            return
-        for i in range(count):
-            self._find_type_tabitems(VisualTreeHelper.GetChild(node, i), out)
-
+    # ================= xác định tab thuộc file nào =================
     def _match_index(self, model):
+        if model in self.learned:
+            return self.learned[model]
         texts = []
         for attr in ("Title", "ToolTip", "Description"):
             try:
                 v = getattr(model, attr)
                 if v is not None:
-                    texts.append(_norm(str(v)))
+                    texts.append(_norm(v))
             except Exception:
                 pass
-        for title, idx in self.doc_titles:      # tiêu đề dài khớp trước
+        # 1) tab có chứa tên file (Revit đời cũ / tooltip)
+        for title, idx in self.doc_titles:
             if not title:
                 continue
             for t in texts:
-                if t == title or t.endswith(u" - " + title) \
-                        or t.startswith(title + u" - ") or title in t:
+                if t == title or t.endswith(u" - " + title) or \
+                        t.startswith(title + u" - ") or (u" - " + title + u" - ") in t:
                     return idx
+        # 2) tên view chỉ có ở đúng 1 file
+        for t in texts:
+            ids = self.view_names.get(t)
+            if ids and len(ids) == 1:
+                return list(ids)[0]
         return None
 
-    # ---------- tô màu ----------
+    # ================= tô màu cả tab =================
+    def _set(self, el, dp, value):
+        k = (el, dp)
+        if k not in self.saved:
+            self.saved[k] = el.ReadLocalValue(dp)
+        el.SetValue(dp, value)
+
+    def _paint(self, tab, bg, fg, selected):
+        self._set(tab, Control.BackgroundProperty, bg)
+        self._set(tab, Control.BorderBrushProperty, bg)
+        self._set(tab, Control.ForegroundProperty, fg)
+        stack = _children(tab)
+        while stack:
+            n = stack.pop()
+            if isinstance(n, ButtonBase):      # nút đóng (x): giữ nguyên nền, đổi màu chữ
+                self._set(n, Control.ForegroundProperty, fg)
+                continue
+            if isinstance(n, Border):
+                self._set(n, Border.BackgroundProperty, bg)
+                self._set(n, Border.BorderBrushProperty, bg)
+            elif isinstance(n, Panel):
+                self._set(n, Panel.BackgroundProperty, bg)
+            elif isinstance(n, Control):
+                self._set(n, Control.BackgroundProperty, bg)
+                self._set(n, Control.ForegroundProperty, fg)
+            elif isinstance(n, TextBlock):
+                self._set(n, TextBlock.ForegroundProperty, fg)
+                self._set(n, TextBlock.FontWeightProperty,
+                          FontWeights.Bold if selected else FontWeights.Normal)
+            stack.extend(_children(n))
+
     def apply(self):
         try:
-            current = []
-            for tab, model in self._document_tabs():
+            tabs = self._document_tabs()
+            alive = set()
+            for tab, model in tabs:
+                alive.add(model)
                 idx = self._match_index(model)
                 if idx is None:
                     continue
-                bg, bd = BRUSHES[idx]
-                selected = tab.IsSelected
-                tab.Background = bd if selected else bg
-                tab.Foreground = Brushes.White if selected else Brushes.Black
-                tab.BorderBrush = bd
-                tab.BorderThickness = Thickness(1, 1, 1, 3)
-                current.append(tab)
-            self.colored_tabs = current
+                light, dark = BRUSHES[idx]
+                sel = bool(tab.IsSelected)
+                self._paint(tab, dark if sel else light,
+                            TEXT_LIGHT if sel else TEXT_DARK, sel)
+            # dọn dữ liệu của tab đã đóng
+            for m in list(self.learned.keys()):
+                if m not in alive:
+                    del self.learned[m]
+            if len(self.saved) > 5000:
+                self.saved = dict((k, v) for k, v in self.saved.items()
+                                  if k[0].IsLoaded)
         except Exception:
             pass
 
     def reset(self):
-        for tab in self.colored_tabs:
+        for (el, dp), old in self.saved.items():
             try:
-                for dp in (Control.BackgroundProperty, Control.ForegroundProperty,
-                           Control.BorderBrushProperty, Control.BorderThicknessProperty):
-                    tab.ClearValue(dp)
+                if old is DependencyProperty.UnsetValue:
+                    el.ClearValue(dp)
+                else:
+                    el.SetValue(dp, old)
             except Exception:
                 pass
-        self.colored_tabs = []
+        self.saved = {}
 
-    def apply_later(self):
-        # chờ AvalonDock tạo xong tab mới rồi mới tô
+    def _later(self, func):
         try:
-            dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher
-            dispatcher.BeginInvoke(DispatcherPriority.Background, Action(self.apply))
+            Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background, Action(func))
         except Exception:
-            self.apply()
+            func()
 
-    # ---------- sự kiện ----------
-    def _on_api_event(self, sender, args):
+    # ================= sự kiện =================
+    def _on_view_activated(self, sender, args):
+        try:
+            self.refresh_docs()
+            idx = self._idx_for(args.Document)
+        except Exception:
+            idx = None
+
+        def learn_and_apply():
+            if idx is not None:
+                m = self._active_model()
+                if m is not None:
+                    self.learned[m] = idx
+            self.apply()
+        self._later(learn_and_apply)
+
+    def _on_doc_event(self, sender, args):
         try:
             self.refresh_docs()
         except Exception:
             pass
-        self.apply_later()
+        self._later(self.apply)
 
     def _on_tick(self, sender, args):
-        self.apply()   # bắt các trường hợp kéo/thả, chọn tab khác
+        self.apply()
 
     def start(self):
         self.refresh_docs()
+        # tab đang active lúc bấm nút
+        try:
+            av = self.uiapp.ActiveUIDocument
+            if av is not None:
+                m = self._active_model()
+                if m is not None:
+                    self.learned[m] = self._idx_for(av.Document)
+        except Exception:
+            pass
         self.uiapp.ViewActivated += self.h_view
         app = self.uiapp.Application
         app.DocumentOpened += self.h_open
         app.DocumentClosed += self.h_close
         app.DocumentCreated += self.h_create
         self.timer = DispatcherTimer()
-        self.timer.Interval = TimeSpan.FromMilliseconds(800)
+        self.timer.Interval = TimeSpan.FromMilliseconds(700)
         self.timer.Tick += self._on_tick
         self.timer.Start()
         self.apply()
@@ -254,11 +358,7 @@ def _notify(msg):
         from pyrevit import forms
         forms.toast(msg, title="Tab Coloring", appid="pyRevit")
     except Exception:
-        try:
-            from pyrevit import forms
-            forms.alert(msg, title="Tab Coloring")
-        except Exception:
-            print(msg)
+        print(msg)
 
 
 # ================= MAIN =================
