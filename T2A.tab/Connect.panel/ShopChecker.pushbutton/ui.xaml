@@ -182,7 +182,7 @@
               <PasswordBox x:Name="key_pb" Grid.Column="5" Padding="3"
                            ToolTip="Để trống sẽ dùng biến môi trường ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY"/>
 
-              <TextBlock Text="Base URL" Grid.Row="2" VerticalAlignment="Center" Margin="0,0,8,0"/>
+              <TextBlock x:Name="baseurl_lbl" Text="Base URL" Grid.Row="2" VerticalAlignment="Center" Margin="0,0,8,0"/>
               <TextBox x:Name="baseurl_tb" Grid.Row="2" Grid.Column="1"
                        ToolTip="Chỉ dùng cho OpenAI hoặc server tương thích OpenAI (Azure proxy, LM Studio, Ollama...)"/>
               <TextBlock Text="Độ phân giải" Grid.Row="2" Grid.Column="2" VerticalAlignment="Center" Margin="14,0,8,0"/>
@@ -215,6 +215,12 @@
             <TextBlock DockPanel.Dock="Top" Text="Sheet đã kiểm tra" FontWeight="SemiBold"
                        Foreground="{StaticResource Steel}" Margin="0,0,0,4"/>
             <StackPanel DockPanel.Dock="Bottom" Margin="0,6,0,0">
+              <StackPanel x:Name="desktop_panel" Visibility="Collapsed" Margin="0,0,0,8">
+                <TextBlock Text="Claude Desktop" FontWeight="SemiBold" Foreground="{StaticResource Steel}" Margin="0,0,0,4"/>
+                <Button Content="Copy lại lời nhắn cho Claude" Click="copy_prompt" Style="{StaticResource Ghost}" Margin="0,0,0,4"/>
+                <Button Content="Nhận kết quả từ thư mục" Click="check_results" Style="{StaticResource Ghost}" Margin="0,0,0,4"/>
+                <Button Content="Dán kết quả từ clipboard" Click="paste_result" Style="{StaticResource Ghost}"/>
+              </StackPanel>
               <Button Content="Mở sheet này trong Revit" Click="open_sheet" Margin="0,0,0,4"/>
               <Button Content="Xuất CSV..." Click="export_csv" Style="{StaticResource Ghost}" Margin="0,0,0,4"/>
               <Button Content="Mở thư mục ảnh và báo cáo" Click="open_folder" Style="{StaticResource Ghost}"/>

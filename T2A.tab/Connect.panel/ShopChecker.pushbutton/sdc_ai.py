@@ -20,15 +20,17 @@ from System.IO import File, StreamReader
 from System.Net import WebRequest, WebException, ServicePointManager, SecurityProtocolType
 from System.Text import Encoding
 
-PROVIDERS = ["anthropic", "openai", "gemini"]
-PROVIDER_LABELS = [u"Claude (Anthropic)", u"OpenAI / API tương thích OpenAI", u"Google Gemini"]
+PROVIDERS = ["anthropic", "openai", "gemini", "desktop"]
+PROVIDER_LABELS = [u"Claude (Anthropic API)", u"OpenAI / API tương thích OpenAI", u"Google Gemini",
+                   u"Claude Desktop (không cần API key)"]
 DEFAULT_MODELS = {
     "anthropic": "claude-sonnet-5-5",
     "openai": "gpt-4.1",
     "gemini": "gemini-2.5-pro",
+    "desktop": "",
 }
 ENV_KEYS = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY",
-            "gemini": "GEMINI_API_KEY"}
+            "gemini": "GEMINI_API_KEY", "desktop": ""}
 
 
 def b64_file(path):

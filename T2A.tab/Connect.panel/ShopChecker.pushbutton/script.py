@@ -10,6 +10,7 @@ import json
 import time
 import datetime
 import tempfile
+import shutil
 import traceback
 
 sys.path.append(os.path.dirname(__file__))
@@ -24,17 +25,17 @@ def _addref(*names):
             pass
 
 _addref("PresentationCore", "PresentationFramework", "WindowsBase", "System.Threading.Thread")
-from System import Action
+from System import Action, TimeSpan
 from System.IO import File, MemoryStream
 from System.Text import UTF8Encoding
 from System.Threading import Thread, ThreadStart
-from System.Windows import Visibility, Thickness, RoutedEventHandler, FontWeights
+from System.Windows import Visibility, Thickness, RoutedEventHandler, FontWeights, Clipboard
 from System.Windows.Controls import Canvas, TextBlock
 from System.Windows.Controls.Primitives import ButtonBase
 from System.Windows.Shapes import Rectangle
 from System.Windows.Media import SolidColorBrush, Color, Brushes
 from System.Windows.Media.Imaging import BitmapImage, BitmapCacheOption
-from System.Windows.Threading import DispatcherPriority
+from System.Windows.Threading import DispatcherPriority, DispatcherTimer
 
 from pyrevit import forms, revit
 from Autodesk.Revit.DB import FilteredElementCollector, ViewSheet
@@ -55,7 +56,8 @@ PIXELS = [3000, 4000, 6000]
 def load_cfg():
     cfg = {"provider": 0, "models": dict(ai.DEFAULT_MODELS), "keys": {},
            "base_url": "https://api.openai.com/v1", "pixel": 4000,
-           "tiles": True, "send_data": True, "save_keys": True, "mode": 0}
+           "tiles": True, "send_data": True, "save_keys": True, "mode": 0,
+           "desktop_dir": os.path.join(os.path.expanduser("~"), "Documents", "T2A_ShopCheck")}
     try:
         if os.path.exists(CFG_PATH):
             saved = json.loads(File.ReadAllText(CFG_PATH, UTF8Encoding(False)))
@@ -183,6 +185,8 @@ class ResultItem(object):
         self.res = res
         if res.get("error"):
             self.label = u"⚠  %s  (lỗi)" % res["label"]
+        elif res.get("pending"):
+            self.label = u"…  %s  (chờ Claude Desktop)" % res["label"]
         elif res.get("skipped"):
             self.label = u"–  %s  (bỏ qua)" % res["label"]
         else:
@@ -217,6 +221,10 @@ class CheckerWindow(forms.WPFWindow):
         self._cur_res = None
         self._rows = []
         self._preview_path = None
+        self._job_prompt = None
+        self._timer = DispatcherTimer()
+        self._timer.Interval = TimeSpan.FromSeconds(3)
+        self._timer.Tick += self._on_tick
 
         sheets = [s for s in FilteredElementCollector(doc).OfClass(ViewSheet)
                   if not s.IsPlaceholder]
@@ -240,7 +248,6 @@ class CheckerWindow(forms.WPFWindow):
         self.provider_cb.SelectedIndex = int(c.get("provider", 0))
         self._cur_provider = self.provider_cb.SelectedIndex
         self._load_provider_fields()
-        self.baseurl_tb.Text = c.get("base_url", "")
         px = int(c.get("pixel", 4000))
         self.res_cb.SelectedIndex = PIXELS.index(px) if px in PIXELS else 1
         self.tiles_cb.IsChecked = bool(c.get("tiles", True))
@@ -250,19 +257,35 @@ class CheckerWindow(forms.WPFWindow):
 
     def _load_provider_fields(self):
         p = ai.PROVIDERS[self._cur_provider]
+        desk = (p == "desktop")
         self.model_tb.Text = self.cfg["models"].get(p) or ai.DEFAULT_MODELS[p]
         self.key_pb.Password = self.cfg["keys"].get(p, "")
-        self.baseurl_tb.IsEnabled = (p == "openai")
+        self.model_tb.IsEnabled = not desk
+        self.key_pb.IsEnabled = not desk
+        if desk:
+            self.baseurl_lbl.Text = u"Thư mục job"
+            self.baseurl_tb.Text = self.cfg.get("desktop_dir", "")
+            self.baseurl_tb.ToolTip = (u"Thư mục trao đổi với Claude Desktop. Cấp quyền thư mục này cho "
+                                       u"extension Filesystem trong Claude Desktop để Claude đọc ảnh và ghi kết quả.")
+        else:
+            self.baseurl_lbl.Text = u"Base URL"
+            self.baseurl_tb.Text = self.cfg.get("base_url", "")
+            self.baseurl_tb.ToolTip = u"Chỉ dùng cho OpenAI hoặc server tương thích OpenAI"
+        self.baseurl_tb.IsEnabled = p in ("openai", "desktop")
 
     def _stash_provider_fields(self):
         p = ai.PROVIDERS[self._cur_provider]
+        if p == "desktop":
+            self.cfg["desktop_dir"] = self.baseurl_tb.Text.strip()
+            return
         self.cfg["models"][p] = self.model_tb.Text.strip()
         self.cfg["keys"][p] = self.key_pb.Password.strip()
+        if p == "openai":
+            self.cfg["base_url"] = self.baseurl_tb.Text.strip()
 
     def _collect_cfg(self):
         self._stash_provider_fields()
         self.cfg["provider"] = self._cur_provider
-        self.cfg["base_url"] = self.baseurl_tb.Text.strip()
         self.cfg["pixel"] = PIXELS[max(0, self.res_cb.SelectedIndex)]
         self.cfg["tiles"] = bool(self.tiles_cb.IsChecked)
         self.cfg["send_data"] = bool(self.data_cb.IsChecked)
@@ -394,6 +417,8 @@ class CheckerWindow(forms.WPFWindow):
         return box.get("r")
 
     def _on_closing(self, sender, args):
+        if not self._running:
+            self._timer.Stop()
         if self._running:
             args.Cancel = True
             self._cancel = True
@@ -422,14 +447,27 @@ class CheckerWindow(forms.WPFWindow):
         save_cfg(self.cfg)
         prov = ai.PROVIDERS[self._cur_provider]
         key = self.cfg["keys"].get(prov) or os.environ.get(ai.ENV_KEYS[prov], "")
-        if not key and not (prov == "openai" and "api.openai.com" not in self.cfg["base_url"]):
-            forms.alert(u"Chưa có API key cho %s." % ai.PROVIDER_LABELS[self._cur_provider])
-            return
-        client = ai.AIClient(prov, key, self.cfg["models"][prov], self.cfg.get("base_url"))
-
+        desktop = (prov == "desktop")
         stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        self.work_dir = os.path.join(tempfile.gettempdir(), "ShopDrawingChecker", stamp)
+        if desktop:
+            client = None
+            root = self.cfg.get("desktop_dir") or ""
+            try:
+                if not os.path.isdir(root):
+                    os.makedirs(root)
+            except Exception:
+                forms.alert(u"Không tạo được thư mục job: %s" % root)
+                return
+            self.work_dir = os.path.join(root, "ShopCheck_" + stamp)
+        else:
+            if not key and not (prov == "openai" and "api.openai.com" not in self.cfg["base_url"]):
+                forms.alert(u"Chưa có API key cho %s." % ai.PROVIDER_LABELS[self._cur_provider])
+                return
+            client = ai.AIClient(prov, key, self.cfg["models"][prov], self.cfg.get("base_url"))
+            self.work_dir = os.path.join(tempfile.gettempdir(), "ShopDrawingChecker", stamp)
         os.makedirs(self.work_dir)
+        self._timer.Stop()
+        job_sections = []
         pixel = self.cfg["pixel"]
         mode = self.cfg["mode"]
         extra = self.extra_tb.Text.strip()
@@ -489,6 +527,14 @@ class CheckerWindow(forms.WPFWindow):
                         data = ex.extract_sheet_data(doc, sheet, model_counts=(mode == 0))
                     parts = self._build_parts(item, png, data, pdf, multi, ref_ctx,
                                               mode, extra, tiles_on, pixel)
+                    if desktop:
+                        res["pending"] = True
+                        res["result_file"] = os.path.join(
+                            self.work_dir, "results", u"%s.json" % ex._safe_name(item.number))
+                        job_sections.append(self._desktop_section(len(job_sections) + 1, item,
+                                                                  parts, res["result_file"]))
+                        self.results.append(res)
+                        continue
                     raw = self._run_bg(lambda: client.ask(SYSTEM_PROMPT, parts),
                                        u"[%d/%d] AI đang kiểm tra %s" % (k + 1, n, item.label))
                     res["raw"] = raw
@@ -507,6 +553,9 @@ class CheckerWindow(forms.WPFWindow):
             self.run_btn.IsEnabled = True
             self.stop_btn.IsEnabled = False
 
+        if desktop:
+            self._finish_desktop_job(job_sections)
+            return
         self._save_report()
         total = sum(len(r.get("issues", [])) for r in self.results)
         errs = len([r for r in self.results if r.get("error")])
@@ -549,6 +598,147 @@ class CheckerWindow(forms.WPFWindow):
         task.append(u"Hãy kiểm tra và trả về JSON đúng cấu trúc đã quy định.")
         P.append({"t": "text", "v": u"\n\n".join(task)})
         return P
+
+    # ---------------------------------------------------------- Claude Desktop
+    def _desktop_section(self, n, item, parts, result_file):
+        """Đổi danh sách parts thành một mục trong JOB.md, trỏ tới file ảnh/dữ liệu."""
+        lines = [u"## Sheet %d: %s" % (n, item.label), u""]
+        for j, part in enumerate(parts):
+            t, v = part["t"], part["v"]
+            if t == "text":
+                if len(v) > 2500:
+                    if u"\n" in v:
+                        head, body = v.split(u"\n", 1)
+                    else:
+                        head, body = u"Dữ liệu", v
+                    fp = os.path.join(self.work_dir, u"data_%s_%d.json" % (ex._safe_name(item.number), j))
+                    write_text(fp, body)
+                    lines.append(u"%s Đọc file: `%s`" % (head.rstrip(u":"), fp))
+                else:
+                    lines.append(v)
+            elif t == "image":
+                lines.append(u"- Ảnh: `%s`" % v)
+            else:
+                dst = os.path.join(self.work_dir, os.path.basename(v))
+                if not os.path.exists(dst):
+                    shutil.copyfile(v, dst)
+                v = dst
+                lines.append(u"- File PDF tham chiếu: `%s` (nếu không đọc được, nhờ người dùng kéo file này vào khung chat)" % v)
+            lines.append(u"")
+        lines.append(u"**Ghi kết quả JSON vào:** `%s`" % result_file)
+        return u"\n".join(lines)
+
+    def _finish_desktop_job(self, sections):
+        res_dir = os.path.join(self.work_dir, "results")
+        if not os.path.isdir(res_dir):
+            os.makedirs(res_dir)
+        job_md = os.path.join(self.work_dir, "JOB.md")
+        head = [u"# NHIỆM VỤ KIỂM TRA SHOPDRAWING (T2A Shop Checker)", u"",
+                SYSTEM_PROMPT, u"",
+                u"## Cách làm",
+                u"- Dùng công cụ đọc file (Filesystem) để mở các ảnh và file dữ liệu theo đường dẫn ghi bên dưới.",
+                u"- Làm lần lượt từng sheet. Xong mỗi sheet, ghi ngay JSON kết quả (đúng cấu trúc trên, thêm trường "
+                u"\"sheet_number\") vào đúng đường dẫn \"Ghi kết quả JSON vào\", rồi mới sang sheet tiếp theo.",
+                u"- Nếu không ghi được file, in JSON trong một khối ```json``` để người dùng copy.",
+                u"- Cuối cùng báo ngắn gọn số điểm Thiếu/Thừa/Sai của từng sheet.", u""]
+        write_text(job_md, u"\n".join(head + sections))
+        self._job_prompt = (u"Hãy đọc và thực hiện nhiệm vụ kiểm tra bản vẽ trong file:\n%s\n"
+                            u"Làm đúng hướng dẫn trong file và ghi kết quả JSON vào các đường dẫn đã ghi." % job_md)
+        try:
+            Clipboard.SetText(self._job_prompt)
+        except Exception:
+            pass
+        self._save_report()
+        self.desktop_panel.Visibility = Visibility.Visible
+        self._status(u"Đã tạo job %d sheet cho Claude Desktop. Đang chờ kết quả..." % len(sections), 100)
+        self._show_results()
+        self._timer.Start()
+        forms.alert(u"Đã tạo gói kiểm tra cho Claude Desktop và copy lời nhắn vào clipboard.\n\n"
+                    u"1. Mở Claude Desktop, dán (Ctrl+V) vào khung chat rồi gửi.\n"
+                    u"2. Claude đọc ảnh/dữ liệu trong thư mục job và ghi kết quả về.\n"
+                    u"3. Tool tự nhận kết quả mỗi 3 giây (hoặc bấm 'Dán kết quả từ clipboard' "
+                    u"nếu Claude chỉ in JSON ra khung chat).\n\n"
+                    u"Lưu ý: Claude Desktop cần quyền đọc/ghi thư mục:\n%s" % self.cfg.get("desktop_dir"))
+
+    def copy_prompt(self, sender, args):
+        if self._job_prompt:
+            Clipboard.SetText(self._job_prompt)
+            self._status(u"Đã copy lời nhắn. Dán vào Claude Desktop.")
+
+    def _apply_result(self, res, parsed):
+        res["summary"] = parsed.get("summary", u"")
+        res["matched_reference"] = parsed.get("matched_reference", u"")
+        res["issues"] = parsed.get("issues", []) or []
+        res["pending"] = False
+        res.pop("error", None)
+
+    def _refresh_result_list(self):
+        idx = self.res_sheets_lb.SelectedIndex
+        self.res_sheets_lb.ItemsSource = [ResultItem(r) for r in self.results]
+        self.res_sheets_lb.SelectedIndex = idx if idx >= 0 else 0
+        self._save_report()
+
+    def _poll_results(self):
+        changed = 0
+        for r in self.results:
+            fp = r.get("result_file")
+            if not r.get("pending") or not fp or not os.path.exists(fp):
+                continue
+            try:
+                self._apply_result(r, ai.parse_json(File.ReadAllText(fp, UTF8Encoding(False))))
+                changed += 1
+            except Exception as e:
+                r["_bad"] = r.get("_bad", 0) + 1
+                if r["_bad"] >= 3:
+                    r["pending"] = False
+                    r["error"] = u"File kết quả không đọc được: %s" % e
+                    changed += 1
+        if changed:
+            self._refresh_result_list()
+        left = len([r for r in self.results if r.get("pending")])
+        if not left:
+            self._timer.Stop()
+        return changed, left
+
+    def _on_tick(self, sender, args):
+        changed, left = self._poll_results()
+        if changed:
+            self._status(u"Đã nhận thêm %d kết quả, còn chờ %d sheet." % (changed, left))
+
+    def check_results(self, sender, args):
+        changed, left = self._poll_results()
+        self._status(u"Nhận %d kết quả mới, còn chờ %d sheet." % (changed, left))
+
+    def paste_result(self, sender, args):
+        try:
+            parsed = ai.parse_json(Clipboard.GetText())
+        except Exception as e:
+            forms.alert(u"Clipboard không có JSON kết quả hợp lệ.\n%s" % e)
+            return
+        blocks = parsed.get("sheets") if isinstance(parsed.get("sheets"), list) else [parsed]
+        cur = self.res_sheets_lb.SelectedItem
+        n = 0
+        for b in blocks:
+            key = _norm(b.get("sheet_number") or u"")
+            target = None
+            if key:
+                target = next((r for r in self.results if _norm(r["number"]) == key), None)
+            if target is None and len(blocks) == 1 and cur is not None:
+                target = cur.res
+            if target is None:
+                continue
+            self._apply_result(target, b)
+            if target.get("result_file"):
+                try:
+                    d = os.path.dirname(target["result_file"])
+                    if not os.path.isdir(d):
+                        os.makedirs(d)
+                    write_text(target["result_file"], json.dumps(b, ensure_ascii=False, indent=2))
+                except Exception:
+                    pass
+            n += 1
+        self._refresh_result_list()
+        self._status(u"Đã nhận %d kết quả từ clipboard." % n)
 
     def _save_report(self):
         try:
