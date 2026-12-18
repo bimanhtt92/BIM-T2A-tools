@@ -1,8 +1,0 @@
-title: "M3 Around\nFamily"
-tooltip: "In the Family Editor: show the project model (and links) around the placed instance, to pick profiles from."
-description: |
-  Run while editing a family (Edit Family from a project that is still open).
-  Reads the geometry around the instance, converts it to family coordinates and creates ghost solids (subcategory T2A_Overlay).
-  Then pick overlay faces to create an Extrusion or Model Lines. Clear the overlay before Save / Load.
-author: "T2A"
-version: "1.0.0"
